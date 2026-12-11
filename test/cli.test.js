@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { check } from "../src/snapshot.js";
+import { check, snapshot } from "../src/snapshot.js";
 
 const BIN = fileURLToPath(new URL("../bin/mcp-token-cost.js", import.meta.url));
 const FIXTURE = fileURLToPath(new URL("../fixtures/server.mjs", import.meta.url));
@@ -72,4 +72,40 @@ test("check: each measure on its own, noise floor, budget", () => {
 test("help and version", () => {
   assert.match(execFileSync(process.execPath, [BIN, "--help"], { encoding: "utf8" }), /Usage/);
   assert.match(execFileSync(process.execPath, [BIN, "--version"], { encoding: "utf8" }), /^\d+\.\d+\.\d+/);
+});
+
+test("scan and check keep external labels inside Markdown cells and summaries", () => {
+  const tools = path.join(tmp, "labels.json");
+  const baseline = path.join(tmp, "labels-baseline.json");
+  const summary = path.join(tmp, "labels-summary.md");
+  const server = "srv | <mark>label</mark>\n## extra heading";
+  const tool = "read ` | [label](location)";
+  const args = ["--tools", tools, "--name", server];
+  fs.writeFileSync(tools, JSON.stringify({ tools: [{ name: "old" }] }));
+  assert.equal(run(["snapshot", ...args, "-o", baseline]).status, 0);
+  fs.writeFileSync(tools, JSON.stringify({ tools: [{ name: tool }] }));
+  for (const command of [["scan"], ["check", "--baseline", baseline, "--budget", "0"]]) {
+    fs.writeFileSync(summary, "");
+    const result = run([...command, ...args, "--format", "markdown"], { GITHUB_STEP_SUMMARY: summary });
+    assert.equal(result.status, command[0] === "scan" ? 0 : 1, result.stderr);
+    const report = fs.readFileSync(summary, "utf8");
+    assert.equal(report.trimEnd(), result.stdout.trimEnd());
+    assert.doesNotMatch(report, /<mark>|\n## extra heading|\[label\]\(location\)/);
+    assert.match(report, /srv &#124; &#60;mark&#62;label/);
+    assert.match(report, /<code>read &#96; &#124; &#91;label&#93;/);
+    assert.match(report, /<details><summary>/);
+  }
+});
+
+test("snapshot and check count server and tool names that coincide with object properties", () => {
+  const server = "__proto__";
+  const current = snapshot([{ server: { name: server }, count: {
+    total: 17, perTool: [{ name: "constructor", total: 17 }], parts: {},
+  } }]);
+  const before = JSON.parse(JSON.stringify(current));
+  before.servers[server].tools = {};
+  assert.equal(check({ servers: {} }, current).rows[0].status, "new");
+  assert.deepEqual(check(before, current).rows[0].added, ["constructor"]);
+  assert.equal(check(current, { servers: {} }).rows[0].status, "missing");
+  assert.equal(check(before, current, { budget: 10 }).ok, false);
 });
